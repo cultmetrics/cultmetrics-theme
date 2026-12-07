@@ -1,0 +1,1 @@
+document.addEventListener("DOMContentLoaded",function(){var e="Theme debug helper loaded.";window.cultmetricsDebug&&"function"==typeof window.cultmetricsDebug.log?window.cultmetricsDebug.log(e):console.log(e)});

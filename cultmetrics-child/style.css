@@ -1,0 +1,23 @@
+/*
+Theme Name: Cultmetrics Child
+Theme URI: https://github.com/teikko/cultmetrics-theme
+Description: Starter child theme for the Cultmetrics block theme. Put site-specific design tokens, templates and fonts here; keep the parent theme untouched so it can be updated.
+Author: Cultmetrics
+Author URI: https://cultmetrics.com/
+Template: cultmetrics-theme
+Version: 0.1.0
+Requires at least: 6.4
+Tested up to: 6.7
+Requires PHP: 8.2
+License: GNU General Public License v3
+License URI: https://www.gnu.org/licenses/gpl-3.0.html
+Text Domain: cultmetrics-child
+*/
+
+/*
+ * Site-specific CSS goes here. Prefer theme.json for colors, spacing and
+ * typography; use this file only for things theme.json cannot express.
+ *
+ * The parent stylesheet is enqueued by the parent theme (handle
+ * "cultmetrics-styles"); this file is enqueued after it by functions.php.
+ */
