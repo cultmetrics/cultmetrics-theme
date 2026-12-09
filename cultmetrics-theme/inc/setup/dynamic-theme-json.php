@@ -226,16 +226,63 @@ function get_font_slug( $family ) {
 }
 
 /**
+ * Normalize a theme.json preset list.
+ *
+ * WP_Theme_JSON_Data::get_data() returns presets keyed by origin
+ * ( e.g. array( 'theme' => array( ... ) ) ) while theme.json files hold
+ * flat lists. Always work on the flat list.
+ *
+ * @param mixed $preset Preset value from theme.json data.
+ * @return array Flat list of preset entries.
+ */
+function flatten_theme_json_preset( $preset ) {
+	if ( ! is_array( $preset ) ) {
+		return array();
+	}
+
+	if ( isset( $preset['theme'] ) && is_array( $preset['theme'] ) ) {
+		return array_values( $preset['theme'] );
+	}
+
+	return array_values( array_filter( $preset, 'is_array' ) );
+}
+
+/**
+ * Merge preset lists by slug. Later lists override earlier entries with the
+ * same slug; entries without a slug are dropped.
+ *
+ * @param array ...$lists Flat preset lists, lowest priority first.
+ * @return array Merged flat preset list.
+ */
+function merge_theme_json_presets_by_slug( array ...$lists ) {
+	$merged = array();
+
+	foreach ( $lists as $list ) {
+		foreach ( $list as $entry ) {
+			if ( ! is_array( $entry ) ) {
+				continue;
+			}
+
+			$slug = isset( $entry['slug'] ) && is_string( $entry['slug'] ) ? trim( $entry['slug'] ) : '';
+			if ( '' === $slug ) {
+				continue;
+			}
+
+			$merged[ $slug ] = $entry;
+		}
+	}
+
+	return array_values( $merged );
+}
+
+/**
  * Filter theme.json data to include dynamically detected fonts.
  *
  * @param \WP_Theme_JSON_Data $theme_json_data Theme JSON data object.
  * @return \WP_Theme_JSON_Data Modified theme JSON data.
  */
 function filter_theme_json_data( $theme_json_data ) {
-	// Get the current theme.json content.
-	$theme_json = $theme_json_data->get_data();
-
-	// Scan for fonts in the theme assets directory.
+	// Scan for fonts in the parent theme assets directory.
 	$all_fonts = scan_font_directory( 'assets/fonts' );
 
 	// Remove duplicates (build fonts take precedence).
@@ -250,25 +297,30 @@ function filter_theme_json_data( $theme_json_data ) {
 		}
 	}
 
-	// Group fonts by family.
-	$font_families = group_fonts_by_family( $unique_fonts );
+	$font_families = array_values( group_fonts_by_family( $unique_fonts ) );
 
-	// Ensure typography settings exist.
-	if ( ! isset( $theme_json['settings']['typography'] ) ) {
-		$theme_json['settings']['typography'] = array();
+	if ( empty( $font_families ) ) {
+		$current = $theme_json_data->get_data();
+
+		$GLOBALS['cultmetrics_theme_json_fonts'] = flatten_theme_json_preset( $current['settings']['typography']['fontFamilies'] ?? array() );
+
+		return $theme_json_data;
 	}
 
-	// Update or add font families.
-	if ( ! empty( $font_families ) ) {
-		$theme_json['settings']['typography']['fontFamilies'] = array_values( $font_families );
-	}
+	$GLOBALS['cultmetrics_theme_json_fonts'] = $font_families;
 
-	$GLOBALS['cultmetrics_theme_json_fonts'] = $theme_json['settings']['typography']['fontFamilies'] ?? array();
-
-	// Create new theme JSON data object with updated content.
-	$updated_theme_json = new \WP_Theme_JSON_Data( $theme_json );
-
-	return $updated_theme_json;
+	// update_with() merges a theme.json-shaped array and keeps presets keyed
+	// by origin, which a plain `new WP_Theme_JSON_Data( get_data() )` breaks.
+	return $theme_json_data->update_with(
+		array(
+			'version'  => 3,
+			'settings' => array(
+				'typography' => array(
+					'fontFamilies' => $font_families,
+				),
+			),
+		)
+	);
 }
 
 /**
@@ -296,181 +348,82 @@ function init_dynamic_theme_json() {
 add_action( 'init', __NAMESPACE__ . '\init_dynamic_theme_json' );
 
 /**
- * Merge data from a child theme.json into the generated theme.json.
+ * Make a child theme.json additive for fonts and colors.
+ *
+ * Core hands `wp_theme_json_data_theme` the child theme.json only and merges
+ * the parent underneath afterwards. Presets of the same origin replace each
+ * other in that merge, so a child palette or font list would wipe the
+ * parent's. Rebuild the child's presets as parent + child (child wins on an
+ * equal slug) so a child only has to declare what it adds or changes.
+ * Styles need no help: core deep-merges child styles over the parent's.
  *
  * @param \WP_Theme_JSON_Data $theme_json_data Theme JSON data object.
- * @return \WP_Theme_JSON_Data Theme JSON data with child overrides merged.
+ * @return \WP_Theme_JSON_Data Theme JSON data with parent presets merged in.
  */
 function merge_child_theme_json_data( $theme_json_data ) {
-	$theme_json = $theme_json_data->get_data();
-	$child_path = get_stylesheet_directory() . '/theme.json';
-	$parent_path = get_template_directory() . '/theme.json';
-
-	if ( ! is_child_theme() || ! file_exists( $child_path ) ) {
+	if ( ! is_child_theme() ) {
 		return $theme_json_data;
 	}
 
-	$child_json = json_decode( file_get_contents( $child_path ), true );
+	$child_path  = get_stylesheet_directory() . '/theme.json';
+	$parent_path = get_template_directory() . '/theme.json';
+
+	if ( ! file_exists( $child_path ) ) {
+		return $theme_json_data;
+	}
+
+	$child_json = json_decode( (string) file_get_contents( $child_path ), true );
 	if ( ! is_array( $child_json ) ) {
 		return $theme_json_data;
 	}
 
-	$logs = array();
-
-	$parent_json = array();
-	if ( file_exists( $parent_path ) ) {
-		$parent_json = json_decode( file_get_contents( $parent_path ), true );
-		if ( ! is_array( $parent_json ) ) {
-			$parent_json = array();
-		}
+	$parent_json = file_exists( $parent_path ) ? json_decode( (string) file_get_contents( $parent_path ), true ) : array();
+	if ( ! is_array( $parent_json ) ) {
+		$parent_json = array();
 	}
 
-	$parent_palette = $parent_json['settings']['color']['palette'] ?? array();
-	if ( ! is_array( $parent_palette ) ) {
-		$parent_palette = array();
+	$current = $theme_json_data->get_data();
+
+	$fonts = merge_theme_json_presets_by_slug(
+		flatten_theme_json_preset( $parent_json['settings']['typography']['fontFamilies'] ?? array() ),
+		flatten_theme_json_preset( $current['settings']['typography']['fontFamilies'] ?? array() ),
+		flatten_theme_json_preset( $child_json['settings']['typography']['fontFamilies'] ?? array() )
+	);
+
+	$palette = merge_theme_json_presets_by_slug(
+		flatten_theme_json_preset( $parent_json['settings']['color']['palette'] ?? array() ),
+		flatten_theme_json_preset( $current['settings']['color']['palette'] ?? array() )
+	);
+
+	$settings = array();
+	$logs     = array();
+
+	if ( ! empty( $fonts ) ) {
+		$settings['typography'] = array( 'fontFamilies' => $fonts );
+		$logs[]                 = sprintf( 'Font families: %s.', implode( ',', array_column( $fonts, 'slug' ) ) );
 	}
 
-	if ( empty( $theme_json['settings']['color']['palette'] ) && ! empty( $parent_palette ) ) {
-		$theme_json['settings'] = $theme_json['settings'] ?? array();
-		$theme_json['settings']['color'] = $theme_json['settings']['color'] ?? array();
-		$theme_json['settings']['color']['palette'] = array_values( $parent_palette );
-		$logs[] = 'Restored parent color palette (child had none).';
+	if ( ! empty( $palette ) ) {
+		$settings['color'] = array( 'palette' => $palette );
+		$logs[]            = sprintf( 'Palette: %s.', implode( ',', array_column( $palette, 'slug' ) ) );
 	}
 
-	/**
-	 * Merge typography font families.
-	 */
-	$child_fonts = $child_json['settings']['typography']['fontFamilies'] ?? array();
-	if ( is_array( $child_fonts ) && ! empty( $child_fonts ) ) {
-		$theme_json['settings'] = $theme_json['settings'] ?? array();
-		if ( ! is_array( $theme_json['settings'] ) ) {
-			$theme_json['settings'] = array();
-		}
+	$GLOBALS['cultmetrics_theme_json_fonts'] = $fonts;
 
-		$theme_json['settings']['typography'] = $theme_json['settings']['typography'] ?? array();
-		if ( ! is_array( $theme_json['settings']['typography'] ) ) {
-			$theme_json['settings']['typography'] = array();
-		}
-
-		$existing_fonts = $theme_json['settings']['typography']['fontFamilies'] ?? array();
-		if ( ! is_array( $existing_fonts ) ) {
-			$existing_fonts = array();
-		}
-
-		$existing_slugs = array_filter(
-			array_map(
-				static function ( $entry ) {
-					return isset( $entry['slug'] ) ? (string) $entry['slug'] : '';
-				},
-				$existing_fonts
-			)
-		);
-
-		$added = 0;
-		foreach ( $child_fonts as $font_family ) {
-			$slug = $font_family['slug'] ?? '';
-			if ( ! is_string( $slug ) ) {
-				continue;
-			}
-
-			$slug = trim( $slug );
-			if ( '' === $slug || in_array( $slug, $existing_slugs, true ) ) {
-				continue;
-			}
-
-			$existing_fonts[] = $font_family;
-			$existing_slugs[] = $slug;
-			++$added;
-		}
-
-		if ( $added > 0 ) {
-			$theme_json['settings']['typography']['fontFamilies'] = array_values( $existing_fonts );
-			$logs[] = sprintf( 'Merged %d child font families (%s).', $added, implode( ',', $existing_slugs ) );
-		}
+	if ( empty( $settings ) ) {
+		return $theme_json_data;
 	}
 
-	/**
-	 * Merge color palette entries.
-	 */
-	$child_palette = $child_json['settings']['color']['palette'] ?? array();
-	if ( is_array( $child_palette ) && ! empty( $child_palette ) ) {
-		$theme_json['settings']['color'] = $theme_json['settings']['color'] ?? array();
-		if ( ! is_array( $theme_json['settings']['color'] ) ) {
-			$theme_json['settings']['color'] = array();
-		}
-
-		$theme_json['settings']['color']['palette'] = $theme_json['settings']['color']['palette'] ?? array();
-		if ( ! is_array( $theme_json['settings']['color']['palette'] ) ) {
-			$theme_json['settings']['color']['palette'] = array();
-		}
-
-		$existing_palette = $theme_json['settings']['color']['palette'];
-		$existing_palette_slugs = array_filter(
-			array_map(
-				static function ( $entry ) {
-					return isset( $entry['slug'] ) ? (string) $entry['slug'] : '';
-				},
-				$existing_palette
-			)
-		);
-
-		$added_palette = 0;
-		foreach ( $child_palette as $color_entry ) {
-			$slug = $color_entry['slug'] ?? '';
-			if ( ! is_string( $slug ) ) {
-				continue;
-			}
-
-			$slug = trim( $slug );
-			if ( '' === $slug || in_array( $slug, $existing_palette_slugs, true ) ) {
-				continue;
-			}
-
-			$existing_palette[] = $color_entry;
-			$existing_palette_slugs[] = $slug;
-			++$added_palette;
-		}
-
-		if ( $added_palette > 0 ) {
-			$theme_json['settings']['color']['palette'] = array_values( $existing_palette );
-			$logs[] = sprintf( 'Merged %d child palette entries (%s).', $added_palette, implode( ',', $existing_palette_slugs ) );
-		}
-	}
-
-	$theme_json['settings']['color']['palette'] = array_values(
-		array_filter(
-			$theme_json['settings']['color']['palette'] ?? array(),
-			static function ( $entry ) {
-				$slug = $entry['slug'] ?? '';
-				return is_string( $slug ) && '' !== trim( $slug );
-			}
+	$updated = $theme_json_data->update_with(
+		array(
+			'version'  => 3,
+			'settings' => $settings,
 		)
 	);
 
-	/**
-	 * Merge styles overrides.
-	 */
-	if ( ! empty( $child_json['styles'] ) && is_array( $child_json['styles'] ) ) {
-		$prior_styles = $theme_json['styles'] ?? array();
-		$theme_json['styles'] = array_replace_recursive( $prior_styles, $child_json['styles'] );
-		$logs[]           = 'Merged child styles overrides.';
-	}
+	debug_child_theme_json_merge( $logs, $updated->get_data() );
 
-	$theme_json['settings']['typography']['fontFamilies'] = array_values(
-		array_filter(
-			$theme_json['settings']['typography']['fontFamilies'] ?? array(),
-			static function ( $entry ) {
-				$slug = $entry['slug'] ?? '';
-				return is_string( $slug ) && '' !== trim( $slug );
-			}
-		)
-	);
-
-	debug_child_theme_json_merge( $logs, $theme_json );
-
-	$GLOBALS['cultmetrics_theme_json_fonts'] = $theme_json['settings']['typography']['fontFamilies'] ?? array();
-
-	return new \WP_Theme_JSON_Data( $theme_json );
+	return $updated;
 }
 
 	/**
@@ -496,13 +449,13 @@ function debug_child_theme_json_merge( $messages, $theme_json ) {
 			static function ( $entry ) {
 				return isset( $entry['slug'] ) ? (string) $entry['slug'] : '';
 			},
-			$theme_json['settings']['typography']['fontFamilies'] ?? array()
+			flatten_theme_json_preset( $theme_json['settings']['typography']['fontFamilies'] ?? array() )
 		),
 		'palette_slugs'     => array_map(
 			static function ( $entry ) {
 				return isset( $entry['slug'] ) ? (string) $entry['slug'] : '';
 			},
-			$theme_json['settings']['color']['palette'] ?? array()
+			flatten_theme_json_preset( $theme_json['settings']['color']['palette'] ?? array() )
 		),
 	);
 

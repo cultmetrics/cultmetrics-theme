@@ -345,7 +345,7 @@
             },
             "core/buttons": {
                 "spacing": {
-                    "blockGap": "var:preset|spacing|30"
+                    "blockGap": "var:preset|spacing|10"
                 }
             },
             "core/calendar": {

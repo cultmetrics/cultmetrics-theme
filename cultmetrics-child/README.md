@@ -47,6 +47,10 @@ updated independently.
 Reusing the parent's slugs (`body`, `headline`, `mono`) swaps the font
 everywhere the parent references it.
 
+Palette and font lists in the child are additive: the parent's entries stay
+available, a child entry with the same slug overrides the parent's, and new
+slugs are added. Plain WordPress would replace the whole list.
+
 ## Multilingual template parts
 
 With Polylang active, the parent swaps a template part for a language-specific
