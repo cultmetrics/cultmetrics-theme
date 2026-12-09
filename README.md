@@ -23,7 +23,7 @@ Requires WordPress 6.4+ and PHP 8.2+.
 ## Install
 
 1. Download the two zips from the latest
-   [release](../../releases) or clone this repository.
+   [release](https://github.com/cultmetrics/cultmetrics-theme/releases) or clone this repository.
 2. Upload or copy both folders to `wp-content/themes/`.
 3. Activate **Cultmetrics Child** (Appearance, Themes). The parent stays
    installed but inactive.
